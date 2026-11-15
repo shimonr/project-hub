@@ -19,7 +19,9 @@ jobs:
         with:
           node-version: 22
       - name: Check syntax
-        run: node --check server.mjs && node --check public/app.js && node -e "JSON.parse(require('fs').readFileSync('public/projects.json'))"
+        run: |
+          for f in server.mjs admin.mjs public/app.js public/admin/admin.js; do node --check "$f"; done
+          node -e "for (const f of ['public/projects.json', 'scripts.json']) JSON.parse(require('fs').readFileSync(f))"
       - name: Deploy to Oracle
         env:
           ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
@@ -28,4 +30,5 @@ jobs:
           ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
           HUB_HOST: ${{ vars.HUB_HOST }}
           GITHUB_TOKEN: ${{ secrets.HUB_GITHUB_TOKEN }}
+          ADMIN_PASSWORD: ${{ secrets.HUB_ADMIN_PASSWORD }}
         run: ./deploy/deploy.sh

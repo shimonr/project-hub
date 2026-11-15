@@ -1,9 +1,12 @@
 // Zero-dependency Node server: serves the landing page from ./public and
 // monitors every project environment listed in public/projects.json.
 import { createServer } from 'node:http'
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, rename, statfs } from 'node:fs/promises'
 import { extname, join, normalize, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connect } from 'node:tls'
+import os from 'node:os'
+import { createAdmin } from './admin.mjs'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
 const PUBLIC = join(ROOT, 'public')
@@ -16,6 +19,7 @@ const GITHUB_MS = 60 * 60 * 1000
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000
 const BUCKETS = 48
 const BUCKET_MS = 30 * 60 * 1000
+const VITALS_KEEP = 180
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -44,6 +48,11 @@ let history = {}
 const latest = {}
 // project id -> { github, metrics }
 const projectData = {}
+// Admin-only data, kept out of the public /api/status:
+// project id -> CI, issues, PRs, last commit; service id -> page probe; host samples
+const repoDetails = {}
+const pageProbes = {}
+const vitals = []
 
 async function loadConfig() {
   return JSON.parse(await readFile(join(PUBLIC, 'projects.json'), 'utf8'))
@@ -128,14 +137,28 @@ async function collectGithub() {
   for (const p of config.projects.filter((p) => p.repo)) {
     try {
       const api = `https://api.github.com/repos/${p.repo}`
-      const [repo, langs, commits] = await Promise.all([
+      const [repo, langs, commits, runs, pulls] = await Promise.all([
         timedFetch(api, 10000, headers).then(({ res }) => res.json()),
         timedFetch(`${api}/languages`, 10000, headers).then(({ res }) => res.json()),
         timedFetch(`${api}/commits?per_page=1`, 10000, headers).then(({ res }) => res),
+        timedFetch(`${api}/actions/runs?per_page=1`, 10000, headers).then(({ res }) => res.json()),
+        timedFetch(`${api}/pulls?state=open&per_page=1`, 10000, headers).then(({ res }) => res),
       ])
       if (!repo.full_name) throw new Error(repo.message || 'unexpected response')
-      const last = /page=(\d+)>; rel="last"/.exec(commits.headers.get('link') || '')
-      const commitCount = last ? Number(last[1]) : (await commits.json()).length
+      const lastPage = (r) => Number(/page=(\d+)>; rel="last"/.exec(r.headers.get('link') || '')?.[1] || 0)
+      const head = (await commits.json())[0]
+      const commitCount = lastPage(commits) || (head ? 1 : 0)
+      // A token without Pull requests access gets 403 here; open_issues_count then includes PRs.
+      const openPrs = pulls.ok ? lastPage(pulls) || (await pulls.json()).length : null
+      const run = runs.workflow_runs?.[0]
+      repoDetails[p.id] = {
+        private: repo.private,
+        branch: repo.default_branch,
+        openPrs,
+        openIssues: repo.open_issues_count - (openPrs ?? 0),
+        lastCommit: head && { sha: head.sha, message: head.commit.message.split('\n')[0], date: head.commit.committer.date, url: head.html_url },
+        ci: run && { name: run.name, status: run.status, conclusion: run.conclusion, url: run.html_url, at: run.updated_at, sha: run.head_sha },
+      }
       const total = Object.values(langs).reduce((a, b) => a + b, 0) || 1
       ;(projectData[p.id] ||= {}).github = {
         commits: commitCount,
@@ -149,6 +172,137 @@ async function collectGithub() {
     } catch (err) {
       console.error(`github ${p.repo} failed:`, err.message)
     }
+  }
+}
+
+const SECURITY_CHECKS = {
+  HSTS: (h) => h.has('strict-transport-security'),
+  CSP: (h) => h.has('content-security-policy'),
+  'No-sniff': (h) => h.has('x-content-type-options'),
+  'Frame guard': (h) => h.has('x-frame-options') || /frame-ancestors/.test(h.get('content-security-policy') || ''),
+  Referrer: (h) => h.has('referrer-policy'),
+  Permissions: (h) => h.has('permissions-policy'),
+}
+
+function tlsInfo(host) {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port: 443, servername: host, ALPNProtocols: ['h2', 'http/1.1'], timeout: 10000 }, () => {
+      const cert = socket.getPeerCertificate()
+      resolve({
+        protocol: socket.getProtocol(),
+        alpn: socket.alpnProtocol || null,
+        issuer: cert.issuer?.O || cert.issuer?.CN,
+        expires: cert.valid_to ? Date.parse(cert.valid_to) : null,
+      })
+      socket.end()
+    })
+    socket.on('timeout', () => socket.destroy(new Error('timeout')))
+    socket.on('error', () => resolve(null))
+  })
+}
+
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
+const decodeEntities = (s) =>
+  s?.replace(/&(#x[\da-f]+|#\d+|\w+);/gi, (m, e) =>
+    e[0] === '#' ? String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : (ENTITIES[e.toLowerCase()] ?? m),
+  )
+
+// What a visitor's first request sees: redirects, timing, weight, headers, TLS and HTML basics.
+async function probePage(url) {
+  const started = performance.now()
+  let current = url
+  let redirects = 0
+  let res
+  for (;;) {
+    res = await fetch(current, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': 'project-hub-monitor' } })
+    const location = res.headers.get('location')
+    if (res.status < 300 || res.status >= 400 || !location || redirects >= 5) break
+    await res.body?.cancel()
+    current = new URL(location, current).href
+    redirects++
+  }
+  const ttfbMs = Math.round(performance.now() - started)
+  const body = await res.text()
+  const totalMs = Math.round(performance.now() - started)
+  const h = res.headers
+  const html = (h.get('content-type') || '').includes('html') ? body : ''
+  const count = (re) => (html.match(re) || []).length
+  const security = Object.entries(SECURITY_CHECKS).map(([name, ok]) => ({ name, ok: ok(h) }))
+  return {
+    t: Date.now(),
+    code: res.status,
+    finalUrl: current,
+    redirects,
+    ttfbMs,
+    totalMs,
+    bytes: Buffer.byteLength(body),
+    encoding: h.get('content-encoding') || 'none',
+    server: h.get('server'),
+    cache: h.get('cache-control'),
+    security,
+    title: decodeEntities(/<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1]?.trim()) || null,
+    description: /<meta[^>]+name=["']description["']/i.test(html),
+    ogImage: /<meta[^>]+property=["']og:image["']/i.test(html),
+    lang: /<html[^>]+lang=["']([^"']+)/i.exec(html)?.[1] || null,
+    assets: { scripts: count(/<script\b/gi), styles: count(/<link[^>]+stylesheet/gi), images: count(/<img\b/gi) },
+    tls: new URL(current).protocol === 'https:' ? await tlsInfo(new URL(current).hostname) : null,
+  }
+}
+
+async function probePages() {
+  const config = await loadConfig()
+  await Promise.all(
+    services(config).map(async (svc) => {
+      try {
+        pageProbes[svc.id] = await probePage(svc.url)
+      } catch (err) {
+        pageProbes[svc.id] = { t: Date.now(), error: err.name === 'TimeoutError' ? 'timeout' : err.message }
+      }
+    }),
+  )
+}
+
+// Inside the container, /proc/meminfo, load and uptime describe the host VM.
+async function readHost() {
+  let memAvailable = os.freemem()
+  try {
+    memAvailable = Number(/MemAvailable:\s+(\d+)/.exec(await readFile('/proc/meminfo', 'utf8'))[1]) * 1024
+  } catch {}
+  return { memAvailable, fs: await statfs(DATA_DIR).catch(() => null) }
+}
+
+async function sampleVitals() {
+  const { memAvailable, fs } = await readHost()
+  vitals.push({
+    t: Date.now(),
+    load: os.loadavg()[0],
+    memUsed: 1 - memAvailable / os.totalmem(),
+    diskUsed: fs ? 1 - fs.bavail / fs.blocks : null,
+  })
+  if (vitals.length > VITALS_KEEP) vitals.splice(0, vitals.length - VITALS_KEEP)
+}
+
+async function adminOverview() {
+  const [status, config, { memAvailable, fs }] = await Promise.all([statusPayload(), loadConfig(), readHost()])
+  return {
+    ...status,
+    config,
+    repos: repoDetails,
+    pages: pageProbes,
+    host: {
+      hostname: os.hostname(),
+      cpus: os.cpus().length,
+      load: os.loadavg(),
+      memTotal: os.totalmem(),
+      memAvailable,
+      diskTotal: fs ? fs.blocks * fs.bsize : null,
+      diskFree: fs ? fs.bavail * fs.bsize : null,
+      uptime: os.uptime(),
+      hubRss: process.memoryUsage().rss,
+      hubUptime: process.uptime(),
+      node: process.version,
+      history: vitals,
+    },
   }
 }
 
@@ -205,9 +359,15 @@ const server = createServer((req, res) =>
   }),
 )
 
+const handleAdmin = process.env.ADMIN_PASSWORD
+  ? createAdmin({ root: ROOT, dataDir: DATA_DIR, password: process.env.ADMIN_PASSWORD, githubToken: process.env.GITHUB_TOKEN, overview: adminOverview, send })
+  : (req, res) => send(res, 503, JSON.stringify({ error: 'Admin is disabled: set ADMIN_PASSWORD' }), { 'Content-Type': MIME['.json'] })
+
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost')
+  if (url.pathname.startsWith('/api/admin/')) return handleAdmin(req, res, url)
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed')
+  if (url.pathname === '/admin') return send(res, 301, '', { Location: '/admin/' })
   if (url.pathname === '/api/status') {
     return send(res, 200, JSON.stringify(await statusPayload()), {
       'Content-Type': MIME['.json'],
@@ -217,7 +377,7 @@ async function handle(req, res) {
   if (url.pathname === '/healthz') return send(res, 200, 'ok', { 'Content-Type': MIME['.txt'] })
 
   const rel = normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '')
-  const file = join(PUBLIC, rel === '' ? 'index.html' : rel)
+  const file = join(PUBLIC, rel === '' || url.pathname.endsWith('/') ? join(rel, 'index.html') : rel)
   if (!file.startsWith(PUBLIC)) return send(res, 403, 'Forbidden')
   try {
     const body = await readFile(file)
@@ -225,6 +385,7 @@ async function handle(req, res) {
     send(res, 200, req.method === 'HEAD' ? undefined : body, {
       'Content-Type': MIME[ext] || 'application/octet-stream',
       'Cache-Control': ['.webp', '.png', '.jpg', '.svg'].includes(ext) ? 'public, max-age=86400' : 'no-cache',
+      ...(rel.startsWith('admin') ? { 'X-Robots-Tag': 'noindex' } : {}),
     })
   } catch {
     send(res, 404, 'Not found', { 'Content-Type': MIME['.txt'] })
@@ -247,3 +408,5 @@ const every = (fn, ms, firstDelayMs = 0) => {
 every(runChecks, CHECK_MS, 20000)
 every(collectMetrics, METRICS_MS)
 every(collectGithub, GITHUB_MS)
+every(probePages, METRICS_MS, 30000)
+every(sampleVitals, CHECK_MS)

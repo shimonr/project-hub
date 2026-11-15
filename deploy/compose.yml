@@ -7,6 +7,7 @@ services:
     restart: unless-stopped
     environment:
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-work}
     volumes:
       - hub-data:/data
     networks: [web]

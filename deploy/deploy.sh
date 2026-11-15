@@ -6,6 +6,7 @@
 #   ORACLE_KNOWN_HOSTS  pinned known_hosts line(s); scanned on the fly when empty
 #   HUB_HOST            public hostname (default: shimonr.com)
 #   GITHUB_TOKEN        optional: token the hub uses for GitHub stats (private repos, higher rate limit)
+#   ADMIN_PASSWORD      optional: password for /admin (default: work)
 set -euo pipefail
 
 : "${ORACLE_HOST:?ORACLE_HOST is required}" "${ORACLE_SSH_KEY:?ORACLE_SSH_KEY is required}"
@@ -29,7 +30,7 @@ remote() {
 
 cd "$(dirname "$0")/.."
 echo "Uploading to $ORACLE_USER@$ORACLE_HOST:$APP_DIR"
-tar -czf - server.mjs Dockerfile .dockerignore public deploy/compose.yml | remote "
+tar -czf - server.mjs admin.mjs scripts.json Dockerfile .dockerignore public deploy/compose.yml | remote "
   set -e
   staging=\$(mktemp -d)
   tar -xzf - -C \"\$staging\"
@@ -40,8 +41,8 @@ tar -czf - server.mjs Dockerfile .dockerignore public deploy/compose.yml | remot
   sudo rm -rf $APP_DIR.old
 "
 echo "Building and starting the container"
-# The token goes over stdin so it never appears in a command line.
-printf '%s\n' "${GITHUB_TOKEN:-}" | remote "IFS= read -r GITHUB_TOKEN && export GITHUB_TOKEN &&
+# Secrets go over stdin so they never appear in a command line.
+printf '%s\n%s\n' "${GITHUB_TOKEN:-}" "${ADMIN_PASSWORD:-}" | remote "IFS= read -r GITHUB_TOKEN && IFS= read -r ADMIN_PASSWORD && export GITHUB_TOKEN ADMIN_PASSWORD &&
   cd $APP_DIR/deploy && HUB_HOST='$HUB_HOST' docker compose up -d --build --remove-orphans && docker image prune -f >/dev/null"
 
 echo "Waiting for https://$HUB_HOST"

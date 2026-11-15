@@ -1,0 +1,17 @@
+{
+  "scripts": [
+    {
+      "id": "oci-free-tier",
+      "name": "OCI Always Free check",
+      "description": "Checks the Oracle Cloud tenancy against the Always Free limits and writes an HTML report with 7- and 30-day graphs. Exits 1 when anything is OVER.",
+      "source": { "repo": "shimonr/misc", "path": "oracle-free-tier/oci_free_tier_check.py", "ref": "main" },
+      "command": ["python3", "{script}", "--html", "report.html"],
+      "params": [
+        { "name": "days", "label": "History (days)", "flag": "--days", "type": "number", "default": 30, "min": 1, "max": 90 },
+        { "name": "auth", "label": "Auth", "flag": "--auth", "type": "choice", "options": ["instance_principal", "config"], "default": "instance_principal" }
+      ],
+      "timeoutSeconds": 300,
+      "setup": "instance_principal needs a dynamic group with this VM and read policies in OCI; config needs ~/.oci mounted into the container. See README."
+    }
+  ]
+}

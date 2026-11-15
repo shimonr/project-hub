@@ -1,6 +1,11 @@
 FROM node:22-alpine
+# Python and the OCI SDK for the admin script runner (scripts.json).
+RUN apk add --no-cache python3 \
+  && python3 -m venv /opt/venv \
+  && /opt/venv/bin/pip install --no-cache-dir oci
+ENV PATH=/opt/venv/bin:$PATH
 WORKDIR /app
-COPY server.mjs ./
+COPY server.mjs admin.mjs scripts.json ./
 COPY public ./public
 ENV PORT=8080 DATA_DIR=/data
 RUN mkdir -p /data && chown node:node /data

@@ -1,6 +1,6 @@
 services:
   hub:
-    command: node server.mjs
+    command: ADMIN_PASSWORD=work node server.mjs
     health: /healthz
     portal:
       title: Project Hub

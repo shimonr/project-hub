@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="theme-color" content="#05060a" />
+    <title>admin · shimonr</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" />
+    <link rel="stylesheet" href="admin.css" />
+    <script type="module" src="admin.js"></script>
+  </head>
+  <body>
+    <div class="grid-bg" aria-hidden="true"></div>
+
+    <main class="login" id="login" hidden>
+      <form class="login-box" id="loginForm">
+        <div class="brand"><span class="glyph">◢</span>shimon<em>/admin</em></div>
+        <label class="label" for="password">access key</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" autofocus required />
+        <button class="btn primary" type="submit">Authenticate <span aria-hidden="true">→</span></button>
+        <p class="login-error" id="loginError" role="alert"></p>
+      </form>
+    </main>
+
+    <div id="app" hidden>
+      <header class="top">
+        <a class="brand" href="/admin/"><span class="glyph">◢</span>shimon<em>/admin</em></a>
+        <span class="pill" id="sysPill"><i class="dot"></i><span>—</span></span>
+        <span class="spacer"></span>
+        <span class="clock mono" id="clock"></span>
+        <a class="icon-btn" href="/" title="Public site" aria-label="Public site">⌂</a>
+        <button class="icon-btn" id="refresh" title="Refresh (r)" aria-label="Refresh">↻</button>
+        <button class="icon-btn" id="logout" title="Sign out" aria-label="Sign out">⏻</button>
+      </header>
+
+      <section class="vitals" id="vitals" aria-label="Server vitals"></section>
+
+      <section class="panel" aria-labelledby="projectsTitle">
+        <div class="panel-head">
+          <h2 id="projectsTitle"><span class="slash">//</span> projects <span class="count" id="projectCount"></span></h2>
+          <input class="filter" id="filter" type="search" placeholder="filter  /" aria-label="Filter projects" />
+        </div>
+        <div class="projects" id="projects"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="scriptsTitle">
+        <div class="panel-head">
+          <h2 id="scriptsTitle"><span class="slash">//</span> scripts <span class="count" id="scriptCount"></span></h2>
+        </div>
+        <div class="scripts" id="scripts"></div>
+        <div class="console" id="console" hidden>
+          <div class="console-head" id="consoleHead"></div>
+          <pre class="console-out" id="consoleOut"></pre>
+        </div>
+        <div class="runs" id="runs"></div>
+      </section>
+
+      <footer class="foot mono" id="foot"></footer>
+    </div>
+  </body>
+</html>
