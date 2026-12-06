@@ -107,12 +107,12 @@
       "screenshot": "assets/timelooper.webp",
       "links": [
         { "label": "Play", "url": "https://shimonr.com/timeloopers/", "primary": true },
-        { "label": "QA", "url": "https://qa.timelooper.129.159.8.242.sslip.io" }
+        { "label": "QA", "url": "https://shimonr.com/qa.timeloopers/" }
       ],
       "repo": "shimonr/TimeLoopers",
       "environments": [
         { "name": "Production", "url": "https://shimonr.com/timeloopers/", "health": "https://shimonr.com/timeloopers/healthz" },
-        { "name": "QA", "url": "https://qa.timelooper.129.159.8.242.sslip.io", "health": "https://qa.timelooper.129.159.8.242.sslip.io/healthz" }
+        { "name": "QA", "url": "https://shimonr.com/qa.timeloopers/", "health": "https://shimonr.com/qa.timeloopers/api/health" }
       ]
     },
     {
